@@ -1,0 +1,19 @@
+name: researcher
+description: Researcher agent — receives research tasks via AtRpc, calls Tavily search and Claude API, returns structured findings brief.
+version: 1.0.0
+
+environment:
+  sdk: '>=3.5.0 <4.0.0'
+
+resolution: workspace
+
+dependencies:
+  at_client: ^3.11.0
+  at_commons: ^5.0.0
+  at_cli_commons: ^2.2.0
+  http: ^1.2.2
+  uuid: ^4.5.1
+  args: ^2.5.0
+
+dev_dependencies:
+  lints: ^6.0.0

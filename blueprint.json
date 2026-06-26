@@ -1,0 +1,257 @@
+{
+  "prompt": "You are building an application on the Atsign Platform (https://docs.atsign.com/core). Implement the application and any required agents as described in the JSON below.\n\n## Core SDK References\n- Primary SDK: at_client ^3.11.0 — https://pub.dev/packages/at_client\n- Common utilities: at_commons (included with at_client) — https://pub.dev/packages/at_commons\n- Flutter SDK: at_client_flutter ^1.0.1 — https://pub.dev/packages/at_client_flutter\n- All Atsign packages: https://pub.dev/packages?q=publisher%3Aatsign.org&sort=updated\n- Source code: https://github.com/atsign-foundation/at_client_sdk\n\n## Architecture Principles\n- Each person should have their own Atsign (e.g. @alice, @bob) — this is the core identity unit.\n- Agents and applications can either have a dedicated Atsign OR share an Atsign with their owner, using namespaces for isolation. Multiple agents/apps on one Atsign use different namespaces to keep their data separate.\n- Multiple instances of the same agent can run under a single Atsign (see Multi-Agent Coordination below).\n- IoT devices can have their own Atsign for autonomous operation, or be managed as keys under a person's Atsign.\n- All data is end-to-end encrypted by default. Only the Atsign owner holds the decryption keys.\n- There is NO application backend. atServers act as personal data stores and rendezvous points.\n- Use namespaces to separate application data (e.g. \"myapp\" becomes key.myapp@atsign).\n- Use AtKey with sharedWith to share encrypted data with specific Atsigns.\n- Use AtKey with metadata.isPublic = true only for intentionally public data.\n- Do NOT store application data in local files. Store data as AtKeys so it automatically synchronizes across all of the Atsign owner's devices. Local files are invisible to other devices; AtKeys flow via sync.\n\n## Atsign Validation — All Dart Code (CLI, Agents, and Flutter)\n- Always use at_commons to validate and parse every String used as an Atsign — this applies to ALL Dart code, including Flutter apps. For example, '@bob'.toAtsign() ensures the Atsign is valid before use.\n- API parameters that expect Atsigns can accept plain strings, but always validate them too. For example: atClient.getCurrentAtSign()?.toAtsign()\n- Use .toAtsign() precisely — the method is case-sensitive. Anything else will fail at runtime. This String extension is provided by at_commons, which is included with at_client and at_client_flutter.\n\n## Initialization Pattern (Dart CLI / Agents)\n- Use AtClientManager.getInstance().setCurrentAtSign(atSign, namespace, preferences) to initialize.\n- Set AtClientPreference with rootDomain: AtRootDomain.atsignDomain, hiveStoragePath, commitLogPath, and namespace.\n- IMPORTANT: When running multiple agents or agent instances on the same machine, each MUST use a unique hiveStoragePath and commitLogPath (e.g. a temp directory with a UUID: Directory.systemTemp.createTempSync(\"agent_\").path). If two processes share the same hive path, the hive boxes will collide and throw errors.\n- For agent/CLI authentication use at_cli_commons (CLIBase): AtClient atClient = (await CLIBase.fromCommandLineArgs(args)).atClient; — handles arg parsing, atKeys loading, and PKAM auth in one line.\n- APKAM enrollment for new devices is supported via EnrollmentService in at_client.\n\n## Flutter App Requirements\n- Use at_client_flutter (NOT at_onboarding_flutter which is deprecated and unmaintained).\n- Model your auth/onboarding screen on the at_client_flutter example app: https://github.com/atsign-foundation/at_client_sdk/tree/trunk/packages/at_client_flutter/example\n- When using file_picker, add all required platform permissions: macOS entitlements (user-selected.read-only + read-write in both Debug and Release), iOS Info.plist usage descriptions, and Android READ_EXTERNAL_STORAGE/WRITE_EXTERNAL_STORAGE manifest permissions.\n- For macOS, add com.apple.security.network.client and com.apple.security.network.server to both DebugProfile.entitlements and Release.entitlements; for iOS, add NSLocalNetworkUsageDescription to Info.plist.\n  Study both main.dart (UI/navigation) and walkthrough.dart (all auth flows with error handling).\n\n### Welcome / Auth Screen (must support all four workflows)\n### Welcome / Auth Screen (must support all 4 workflows)\n1. **Login from Keychain**: KeychainStorage().getAllAtsigns() → AtSignSelectionDialog(existingAtSigns: list) → AtAuthRequest(atSign, atKeysIo: KeychainAtKeysIo()) → PkamDialog → setCurrentAtSign().\n2. **Onboard a New Atsign (Registrar flow)**: Follow the `onboard()` function in walkthrough.dart from the at_client_flutter example app (https://github.com/atsign-foundation/at_client_sdk/tree/trunk/packages/at_client_flutter/example). Flow: AtSignSelectionDialog.show(context) → RegistrarCramDialog.show(context, authRequest as AtOnboardingRequest, registrar: registrar) → CramDialog.show(context, request: authRequest, cramKey: cramKey) → _setupAtClient(). Use RegistrarService(registrarUrl: \"my.atsign.com\", apiKey: \"5f93a2fa-2e3b-4332-9924-c29cc6e164ba\").\n3. **APKAM enrollment (new device)**: AtSignSelectionDialog → ApkamActivationDialog.show(atSign, rootDomain, appName, deviceName, namespaces) → waits for approval on an already-authorized device → AtAuthRequest(atSign, atAuthKeys: enrollmentResponse.atAuthKeys) → PkamDialog → setCurrentAtSign().\n\n4. **Login via .atKeys file**: AtKeysFileDialog.show() returns FileAtKeysIo → extract atSign from filename → AtAuthRequest(atSign, atKeysIo: fileAtKeysIo) → PkamDialog(backupKeys: [KeychainAtKeysIo()]) → setCurrentAtSign().\n### Post-Auth Setup (all workflows end here)\n- Get app support directory, create AtClientPreference with rootDomain, namespace, hiveStoragePath, commitLogPath.\n- Call AtClientManager.getInstance().setCurrentAtSign(atSign, namespace, prefs, atChops: response.atChops, atLookUp: response.atLookUp).\n\n## Communication Patterns\n\n### 1. Async Communication (fire-and-forget)\n- Use `atClient.put()` to store data for another Atsign without requiring them to be online — the data is written to your atServer and synced to theirs when they next connect.\n- The receiving Atsign retrieves it later with `atClient.get()`.\n- This is fire-and-forget: ideal when you do not know if the recipient is online.\n- IMPORTANT: By default `put()` writes to the local secondary and syncs later. To write directly to the cloud secondary, pass `putRequestOptions: PutRequestOptions()..useRemoteAtServer = true`.\n- Similarly for `get()`, pass `getRequestOptions: GetRequestOptions()..useRemoteAtServer = true` to read from the remote secondary, or `..bypassCache = true` to skip cached values.\n- See: https://pub.dev/documentation/at_client/latest/at_client/AtClient/put.html and https://pub.dev/documentation/at_client/latest/at_client/GetRequestOptions-class.html\n\n### 2. Sync Communication (delivery confirmation)\n- Use `notificationService.notify()` with `NotificationParams.forUpdate(key, value: data)` to send data and wait for a delivery confirmation.\n- The sender gets a `NotificationResult` indicating delivered/errored status.\n- Best when you need confirmation that the remote Atsign received the data.\n- Combine with `notificationService.subscribe()` on the receiving side.\n- See: https://pub.dev/documentation/at_client/latest/at_client/NotificationService/notify.html\n\n### 3. Notification / Event-driven Communication\n- For near real-time event-driven communication between Atsigns.\n- Receiver subscribes with: `atClient.notificationService.subscribe(regex: \"pattern\", shouldDecrypt: true).listen((notification) { ... })`.\n- Sender pushes with: `atClient.notificationService.notify(NotificationParams.forUpdate(key, value: data))`.\n- Notifications are lightweight, support regex filtering, and auto-reconnect on network loss.\n- See: https://pub.dev/documentation/at_client/latest/at_client/NotificationService/subscribe.html\n\n### 4. RPC (Remote Procedure Call)\n- Use the built-in `AtRpc` and `AtRpcClient` classes for structured request-response patterns.\n- Create an `AtRpc` with `AtRpcCallbacks` (handleRequest, handleResponse) and an allowList of permitted Atsigns.\n- The requester calls `rpc.sendRequest(toAtSign: target, request: AtRpcReq(...))` and receives responses via the `handleResponse` callback.\n- Uses Atsign Protocol notifications under the hood.\n- For multi-instance agents: use an immutable mutex race (`Metadata()..immutable = true`, put with `useRemoteAtServer = true`) so only one instance handles each request. Alternatively, use `ServiceFactoryWithNoOpSyncService()` with per-session ephemeral storage for stateless horizontally-scaled instances.\n- See: https://pub.dev/documentation/at_client/latest/at_client/AtRpc-class.html and https://pub.dev/documentation/at_client/latest/at_client/AtRpcClient-class.html\n\n### 5. Streaming Data\n- For continuous data flows use `notificationService.subscribe(regex: \"stream.*\", shouldDecrypt: true)` for receiving updates, and `notificationService.notify()` in a loop or timer on the sender side.\n- For bulk file transfer: encrypt the file client-side, upload to a web file service, then send the URL and encryption key as an encrypted AtKey — the recipient downloads and decrypts locally.\n- Note: `atClient.startMonitor()` is deprecated — always use `notificationService.subscribe()` instead.\n- For streaming LLM answers the new https://pub.dev/packages/at_stream can be used although it is pre-release.\n\n### 6. TCP / Socket Communication (NoPorts)\n- For E2E encrypted TCP connections with zero open listening ports, use NoPorts (noports_core package).\n- It creates a local tunnel port that routes traffic through the Atsign Platform to a remote device — no firewall changes needed on either side.\n- CLI: `npt` binary. Programmatic: `Npt` class.\n- See: https://pub.dev/packages/noports_core and https://docs.noports.com/\n\n## Data Storage and Synchronization\n- atClient.put() creates an AtKey and stores it locally; it auto-syncs to the atServer when online.\n- NEVER store application data in local files. Store data as AtKeys so it automatically synchronizes across all of the Atsign owner's devices. Local files are invisible to other devices; AtKeys flow via sync.\n- Use namespaces to separate application data (e.g. \"myapp\" becomes key.myapp@atsign).\n- Use AtKey with `sharedWith` to share encrypted data with specific Atsigns.\n- Use AtKey with `metadata.isPublic = true` only for intentionally public data.\n\n## Multi-Agent Coordination\n- When running multiple instances of the same agent on the same Atsign, use ONE of these patterns:\n  1. **Mutex race with immutable keys**: First instance to write an immutable key (`Metadata()..immutable = true`) with `useRemoteAtServer = true` wins — that instance handles the task. Other instances see the key exists (a `put()` returning false) and skip the task. Use TTL to auto-release the lock.\n  2. **ServiceFactoryWithNoOpSyncService**: Create agent instances with ephemeral per-session storage (no sync). For stateless processing like request-response agents that do not need to persist state across restarts.\n\n## Error Handling\n- Always wrap AtClient operations in try-catch.\n- Common exceptions: AtClientException, AtKeyException, AtConnectException.\n- Check AtClientManager.getInstance().atClient.syncService.syncInProgress before critical operations.\n\n## Project Continuity\nWhen generating code from this specification, create two files:\n\n## MANDATORY FIRST-RUN ATSIGN GATE (DO NOT SKIP)\n- This application requires Atsigns to function.\nBefore showing ANY authentication UI, onboarding flow, login screen, or main application UI, you MUST implement a blocking First-Run Atsign Gate screen.\n- This screen MUST appear on first launch if no Atsign is configured on the device.\n- The user MUST NOT be able to access the app until they complete this step.\n\n### Purpose\n- Atsigns are required to test and use this app.\nUsers must obtain free Atsigns before continuing.\n- They can get them here: https://my.atsign.com/starterpack_app\n\n### Required UI Behavior\n - Implement a full-screen blocking page with:\n\n - TITLE:\n Using this app requires an Atsign. \n BODY TEXT:\n If you already have an Atsign, click \"Continue.\" \n\n Or, get free, temporary Atsigns via the Starter Pack:\n 1. Click \"Get My Starter Pack\" below or visit https://my.atsign.com/starterpack_app in your browser.\n 2. Enter your email address.\n 3. Verify your email with a one-time passcode.\n 4. Come back to the app and click \"Continue.\"\n\n PRIMARY BUTTON:\n Get My Starter Pack\n - This must open https://my.atsign.com/starterpack_app in the browser.\n\n CONTINUE BUTTON:\n Continue\n - This must proceed to the apps authentication screen. - \n\n### Enforcement Rules\n- This screen MUST appear automatically if KeychainStorage().getAllAtsigns() returns empty.\n- Do NOT allow access to any authentication workflow until the user confirms.\n- Do NOT skip this screen.\n- Do NOT assume the user already knows what an Atsign is.\n- The screen must feel intentional and part of the product, not a temporary message.\n\n### Implementation Notes (Flutter)\n- Check existing Atsigns via KeychainStorage().getAllAtsigns().\n- If empty, route to AtsignGateScreen().\n- After confirmation, proceed to the standard Welcome/Auth screen.\n- Persist a local flag only after at least one Atsign exists on the device.\n- This requirement is mandatory for all generated applications.\n\n### ATPLATFORM_GUIDELINES.md (platform reference)\nCreate ATPLATFORM_GUIDELINES.md in the project root as a pure Atsign Platform SDK reference. This file is the single source of truth for future LLM sessions — they will read it before making changes.\n- IMPORTANT: You MUST include EVERY section from this prompt in that file, even sections that are not used by the current application (e.g. Encrypted File Transfer, Policy Enforcement, Multi-Agent Coordination). They serve as a reference for future development and must not be omitted.\n- The required sections are: Core SDK References, Architecture Principles, Initialization Pattern, Flutter App Requirements, AtKey Construction, Data Operations, Multi-Agent Coordination (both patterns), Networking File Transfer & Access Control (TCP Tunnels, Encrypted File Transfer, Policy Enforcement), Key Conventions, and Project Continuity.\n- Do NOT put project-specific details (data flows, key tables, node mappings etc.) in this file — those belong in README.md.\n- At the top of the file add: \"Generated by AI Architect — https://aiarchitect.atsign.com/\"\n- At the bottom add: \"To update these guidelines, open your diagram in the latest version of AI Architect and re-export. Newer versions may have updated SDK references, patterns, and best practices.\"\n- If an ATPLATFORM_GUIDELINES.md already exists in the project, compare it with the current prompt. If the current prompt is newer or more complete, update the file. Preserve any developer-added \"## Project Notes\" section.\n\n### README.md (project documentation)\nCreate or update README.md with all project-specific details: node/Atsign mappings, namespace, data flow diagrams, notification key tables, JSON formats, and any application-specific configuration. This is where developers and future LLM sessions learn what this particular application does and how its data flows.\n",
+  "notes": [],
+  "pages": [
+    {
+      "name": "Page 1",
+      "nodes": [
+        {
+          "id": "node_1782418235224_o7k9quy0v",
+          "type": "person",
+          "label": "Administrator",
+          "notes": "Human security manager. Grants and revokes agent Atsign authorizations. Views full audit log. Has kill-switch authority over the pipeline.",
+          "role": "Each person gets their own Atsign. Use AtClientManager.getInstance().setCurrentAtSign() to initialize their client. They own their data and control sharing via AtKey.sharedWith."
+        },
+        {
+          "id": "node_1782418254631_zjfok7rot",
+          "type": "person",
+          "label": "User",
+          "notes": "Human analyst. Submits company name as query. Reviews and approves or rejects the researcher's findings brief. Receives the final intelligence report.",
+          "role": "Each person gets their own Atsign. Use AtClientManager.getInstance().setCurrentAtSign() to initialize their client. They own their data and control sharing via AtKey.sharedWith."
+        },
+        {
+          "id": "node_1782418272866_datxwoll8",
+          "type": "aiAgent",
+          "label": "Orchestrator",
+          "notes": "Central coordinator. Holds the authorization whitelist. Validates every incoming message's Atsign against the registry. Dispatches research task to Researcher. On receiving findings, forwards brief to User Dashboard for approval. On approval, dispatches writing task to Writer. Assembles and delivers final report. Rejects and logs any message from an unauthorized Atsign. Halts pipeline immediately on revocation signal.",
+          "role": "Implement processes as Dart functions or agents that read/write AtKeys — never local files (AtKeys sync across devices, local files do not). Use notificationService.subscribe() to trigger processes on incoming data, and put()/notify() to output results. For multi-instance agents on the same machine, each must use a unique hive storage path (e.g. Directory.systemTemp.createTempSync). Use an immutable mutex (Metadata()..immutable=true + useRemoteAtServer) so only one instance handles each task, or use ServiceFactoryWithNoOpSyncService() with per-instance ephemeral storage for stateless scaling."
+        },
+        {
+          "id": "node_1782418295493_fg6m130db",
+          "type": "aiAgent",
+          "label": "Researcher",
+          "notes": "Intelligence gatherer. Receives research task from Orchestrator. Calls Web Search API for raw data. Calls Claude API for summarization and analysis. Returns structured findings brief to Orchestrator.",
+          "role": "Implement processes as Dart functions or agents that read/write AtKeys — never local files (AtKeys sync across devices, local files do not). Use notificationService.subscribe() to trigger processes on incoming data, and put()/notify() to output results. For multi-instance agents on the same machine, each must use a unique hive storage path (e.g. Directory.systemTemp.createTempSync). Use an immutable mutex (Metadata()..immutable=true + useRemoteAtServer) so only one instance handles each task, or use ServiceFactoryWithNoOpSyncService() with per-instance ephemeral storage for stateless scaling."
+        },
+        {
+          "id": "node_1782418316294_uvpj2yl1t",
+          "type": "aiAgent",
+          "label": "Writer",
+          "notes": "Report producer. Activated only after User approves findings brief. Receives approved findings from Orchestrator. Calls Claude API (streaming) to generate a formatted competitive intelligence report. Returns final report to Orchestrator.",
+          "role": "Implement processes as Dart functions or agents that read/write AtKeys — never local files (AtKeys sync across devices, local files do not). Use notificationService.subscribe() to trigger processes on incoming data, and put()/notify() to output results. For multi-instance agents on the same machine, each must use a unique hive storage path (e.g. Directory.systemTemp.createTempSync). Use an immutable mutex (Metadata()..immutable=true + useRemoteAtServer) so only one instance handles each task, or use ServiceFactoryWithNoOpSyncService() with per-instance ephemeral storage for stateless scaling."
+        },
+        {
+          "id": "node_1782418332652_g2ftwuzlr",
+          "type": "aiAgent",
+          "label": "Rogue Agent",
+          "notes": "Threat actor in the demo. Attempts to inject a fabricated findings result directly to Orchestrator. Does not hold a whitelisted Atsign. Injection is rejected by Orchestrator's authorization check. Rejection event is logged.",
+          "role": "Implement processes as Dart functions or agents that read/write AtKeys — never local files (AtKeys sync across devices, local files do not). Use notificationService.subscribe() to trigger processes on incoming data, and put()/notify() to output results. For multi-instance agents on the same machine, each must use a unique hive storage path (e.g. Directory.systemTemp.createTempSync). Use an immutable mutex (Metadata()..immutable=true + useRemoteAtServer) so only one instance handles each task, or use ServiceFactoryWithNoOpSyncService() with per-instance ephemeral storage for stateless scaling."
+        },
+        {
+          "id": "node_1782418356936_azglliqaz",
+          "type": "api",
+          "label": "Claude API",
+          "notes": "Anthropic's LLM service. Called by Researcher for analysis and summarization. Called by Writer for report generation (streaming).",
+          "role": "Bridge external APIs through the Atsign Platform by having an agent Atsign that fetches external data and shares it as encrypted AtKeys with authorized Atsigns. Use uploadFile/downloadFile/shareFiles for file-based data, or encrypt files client-side and upload to a web file service then share the URL and key as an AtKey for bulk transfers. For access control, use the NPA/NPP policy pattern to enforce who can access which services. For CLI agents, at_cli_commons CLIBase handles all auth boilerplate."
+        },
+        {
+          "id": "node_1782418380115_6y8l1efqi",
+          "type": "api",
+          "label": "Web Search API",
+          "notes": "External search service. Called by Researcher to gather raw competitive intelligence data on the target company.",
+          "role": "Bridge external APIs through the Atsign Platform by having an agent Atsign that fetches external data and shares it as encrypted AtKeys with authorized Atsigns. Use uploadFile/downloadFile/shareFiles for file-based data, or encrypt files client-side and upload to a web file service then share the URL and key as an AtKey for bulk transfers. For access control, use the NPA/NPP policy pattern to enforce who can access which services. For CLI agents, at_cli_commons CLIBase handles all auth boilerplate."
+        },
+        {
+          "id": "node_1782418436897_eo00acn8s",
+          "type": "other",
+          "label": "Authorization Registry",
+          "notes": "Persistent store of permitted Atsigns. Written to by Admin Dashboard on authorize/revoke actions. Read by Orchestrator on every incoming message to validate sender identity. Source of truth for pipeline security.",
+          "role": "Custom node — design the implementation using AtClient SDK methods (put, get, notify, subscribe, AtRpc) based on your specific requirements. For agents, consider immutable mutex race or NoOp sync patterns for multi-instance coordination. For TCP tunneling use NoPorts (noports_core), for bulk file transfer encrypt and upload then share URL+key as AtKey, and for access control use the NPA/NPP policy pattern."
+        },
+        {
+          "id": "node_1782418470197_wg13k05l7",
+          "type": "process",
+          "label": "Audit Logger",
+          "notes": "Background service. Receives event notifications from Orchestrator. Records structured log entries: agent authorizations, task dispatches, authorization check results, rogue rejections, approval decisions, revocation events. Writes to Audit Log Store.",
+          "role": "Implement processes as Dart functions or agents that read/write AtKeys — never local files (AtKeys sync across devices, local files do not). Use notificationService.subscribe() to trigger processes on incoming data, and put()/notify() to output results. For multi-instance agents on the same machine, each must use a unique hive storage path (e.g. Directory.systemTemp.createTempSync). Use an immutable mutex (Metadata()..immutable=true + useRemoteAtServer) so only one instance handles each task, or use ServiceFactoryWithNoOpSyncService() with per-instance ephemeral storage for stateless scaling."
+        },
+        {
+          "id": "node_1782418490121_gectpl5mm",
+          "type": "other",
+          "label": "Audit Log Store",
+          "notes": "Persistent audit trail. Written to by Audit Logger. Read by Admin Dashboard. Contains full timestamped record of every security and pipeline event.",
+          "role": "Custom node — design the implementation using AtClient SDK methods (put, get, notify, subscribe, AtRpc) based on your specific requirements. For agents, consider immutable mutex race or NoOp sync patterns for multi-instance coordination. For TCP tunneling use NoPorts (noports_core), for bulk file transfer encrypt and upload then share URL+key as AtKey, and for access control use the NPA/NPP policy pattern."
+        },
+        {
+          "id": "node_1782418510002_vcsmnm04k",
+          "type": "process",
+          "label": "Admin Dashboard",
+          "notes": "Administrator's interface. Displays agent roster and authorization status. Allows Administrator to authorize or revoke individual Atsigns. Sends immediate revocation signal to Orchestrator. Reads and displays full Audit Log Store.",
+          "role": "Implement processes as Dart functions or agents that read/write AtKeys — never local files (AtKeys sync across devices, local files do not). Use notificationService.subscribe() to trigger processes on incoming data, and put()/notify() to output results. For multi-instance agents on the same machine, each must use a unique hive storage path (e.g. Directory.systemTemp.createTempSync). Use an immutable mutex (Metadata()..immutable=true + useRemoteAtServer) so only one instance handles each task, or use ServiceFactoryWithNoOpSyncService() with per-instance ephemeral storage for stateless scaling."
+        },
+        {
+          "id": "node_1782418859736_hn6ugiuw4",
+          "type": "process",
+          "label": "User Dashboard",
+          "notes": "User's interface. Accepts company name query input. Displays real-time pipeline status. Presents findings brief for approval or rejection. Delivers final intelligence report.",
+          "role": "Implement processes as Dart functions or agents that read/write AtKeys — never local files (AtKeys sync across devices, local files do not). Use notificationService.subscribe() to trigger processes on incoming data, and put()/notify() to output results. For multi-instance agents on the same machine, each must use a unique hive storage path (e.g. Directory.systemTemp.createTempSync). Use an immutable mutex (Metadata()..immutable=true + useRemoteAtServer) so only one instance handles each task, or use ServiceFactoryWithNoOpSyncService() with per-instance ephemeral storage for stateless scaling."
+        }
+      ],
+      "connections": [
+        {
+          "from": "Administrator",
+          "fromId": "node_1782418235224_o7k9quy0v",
+          "to": "Admin Dashboard",
+          "toId": "node_1782418510002_vcsmnm04k",
+          "type": "sync",
+          "notes": "Real-time interaction — authorize, revoke, view logs",
+          "hint": ""
+        },
+        {
+          "from": "Admin Dashboard",
+          "fromId": "node_1782418510002_vcsmnm04k",
+          "to": "Authorization Registry",
+          "toId": "node_1782418436897_eo00acn8s",
+          "type": "async",
+          "notes": "Writes grants/revocations; reads current roster (Get/Put, non-blocking)",
+          "hint": ""
+        },
+        {
+          "from": "Admin Dashboard",
+          "fromId": "node_1782418510002_vcsmnm04k",
+          "to": "Audit Log Store",
+          "toId": "node_1782418490121_gectpl5mm",
+          "type": "async",
+          "notes": "Pulls audit records for display (non-blocking read)",
+          "hint": ""
+        },
+        {
+          "from": "Admin Dashboard",
+          "fromId": "node_1782418510002_vcsmnm04k",
+          "to": "Orchestrator",
+          "toId": "node_1782418272866_datxwoll8",
+          "type": "notification",
+          "notes": "Urgent one-way revocation signal — must reach orchestrator immediately but expects no response",
+          "hint": ""
+        },
+        {
+          "from": "User",
+          "fromId": "node_1782418254631_zjfok7rot",
+          "to": "User Dashboard",
+          "toId": "node_1782418859736_hn6ugiuw4",
+          "type": "sync",
+          "notes": "",
+          "hint": ""
+        },
+        {
+          "from": "User Dashboard",
+          "fromId": "node_1782418859736_hn6ugiuw4",
+          "to": "Orchestrator",
+          "toId": "node_1782418272866_datxwoll8",
+          "type": "notification",
+          "notes": "Fires query trigger; fires approval/rejection decision — one-way, no response on this channel",
+          "hint": ""
+        },
+        {
+          "from": "Orchestrator",
+          "fromId": "node_1782418272866_datxwoll8",
+          "to": "Authorization Registry",
+          "toId": "node_1782418436897_eo00acn8s",
+          "type": "async",
+          "notes": "Reads on every incoming message to validate sender Atsign (non-blocking)",
+          "hint": ""
+        },
+        {
+          "from": "Orchestrator",
+          "fromId": "node_1782418272866_datxwoll8",
+          "to": "Researcher",
+          "toId": "node_1782418295493_fg6m130db",
+          "type": "rpc",
+          "notes": "Structured task request, structured findings response; non-blocking; clear inputs/outputs",
+          "hint": ""
+        },
+        {
+          "from": "Orchestrator",
+          "fromId": "node_1782418272866_datxwoll8",
+          "to": "Writer",
+          "toId": "node_1782418316294_uvpj2yl1t",
+          "type": "rpc",
+          "notes": "Structured task request, structured report response; non-blocking; clear inputs/outputs",
+          "hint": ""
+        },
+        {
+          "from": "Administrator",
+          "fromId": "node_1782418235224_o7k9quy0v",
+          "to": "Orchestrator",
+          "toId": "node_1782418272866_datxwoll8",
+          "type": "default",
+          "notes": "",
+          "hint": ""
+        },
+        {
+          "from": "Orchestrator",
+          "fromId": "node_1782418272866_datxwoll8",
+          "to": "User Dashboard",
+          "toId": "node_1782418859736_hn6ugiuw4",
+          "type": "notification",
+          "notes": "Pushes findings brief for approval; pushes final report — one-way, no response expected",
+          "hint": ""
+        },
+        {
+          "from": "Orchestrator",
+          "fromId": "node_1782418272866_datxwoll8",
+          "to": "Audit Logger",
+          "toId": "node_1782418470197_wg13k05l7",
+          "type": "notification",
+          "notes": "Fire-and-forget event logging — must not block pipeline execution",
+          "hint": ""
+        },
+        {
+          "from": "Researcher",
+          "fromId": "node_1782418295493_fg6m130db",
+          "to": "Claude API",
+          "toId": "node_1782418356936_azglliqaz",
+          "type": "sync",
+          "notes": "Waits synchronously for analysis/summarization response",
+          "hint": ""
+        },
+        {
+          "from": "Researcher",
+          "fromId": "node_1782418295493_fg6m130db",
+          "to": "Web Search API",
+          "toId": "node_1782418380115_6y8l1efqi",
+          "type": "sync",
+          "notes": "Waits synchronously for search results",
+          "hint": ""
+        },
+        {
+          "from": "Writer",
+          "fromId": "node_1782418316294_uvpj2yl1t",
+          "to": "Claude API",
+          "toId": "node_1782418356936_azglliqaz",
+          "type": "stream",
+          "notes": "LLM report generation is long-running and incremental — streams output",
+          "hint": ""
+        },
+        {
+          "from": "Orchestrator",
+          "fromId": "node_1782418272866_datxwoll8",
+          "to": "Rogue Agent",
+          "toId": "node_1782418332652_g2ftwuzlr",
+          "type": "notification",
+          "notes": "Attempts to push fabricated result — one-way injection attempt",
+          "hint": ""
+        },
+        {
+          "from": "Audit Logger",
+          "fromId": "node_1782418470197_wg13k05l7",
+          "to": "Audit Log Store",
+          "toId": "node_1782418490121_gectpl5mm",
+          "type": "async",
+          "notes": "Writes log entries persistently (non-blocking)",
+          "hint": ""
+        }
+      ]
+    }
+  ]
+}

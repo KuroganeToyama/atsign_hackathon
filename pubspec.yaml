@@ -1,0 +1,11 @@
+name: intel_pipeline_workspace
+environment:
+  sdk: '>=3.5.0 <4.0.0'
+
+workspace:
+  - app
+  - agents/orchestrator
+  - agents/researcher
+  - agents/writer
+  - agents/audit_logger
+  - agents/rogue_agent

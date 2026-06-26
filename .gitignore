@@ -1,0 +1,60 @@
+# ── Atsign keys (NEVER commit these) ────────────────────────────────────────
+*.atKeys
+*.atkeys
+*_key.atKeys
+
+# ── Dart / Flutter ───────────────────────────────────────────────────────────
+.dart_tool/
+.pub-cache/
+.pub/
+build/
+pubspec.lock        # delete this line if you want to pin deps for the app
+
+# Generated files
+*.g.dart
+*.freezed.dart
+*.mocks.dart
+
+# Coverage
+coverage/
+*.lcov
+
+# ── Flutter Windows desktop ───────────────────────────────────────────────────
+app/windows/flutter/generated_plugin_registrant.cc
+app/windows/flutter/generated_plugin_registrant.h
+app/windows/flutter/generated_plugins.cmake
+app/windows/flutter/ephemeral/
+app/windows/x64/
+app/.flutter-plugins
+app/.flutter-plugins-dependencies
+
+# ── Atsign / Hive local storage ───────────────────────────────────────────────
+# Hive databases created at runtime by at_client
+*.hive
+*.lock
+hive/
+storage/
+
+# ── Environment / secrets ─────────────────────────────────────────────────────
+.env
+.env.*
+*.env
+secrets.json
+
+# ── IDE ───────────────────────────────────────────────────────────────────────
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/settings.json
+.vscode/launch.json
+.claude/
+
+# ── OS ────────────────────────────────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ── Logs ─────────────────────────────────────────────────────────────────────
+*.log
+log.txt
